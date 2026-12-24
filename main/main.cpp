@@ -49,7 +49,8 @@ volatile unsigned int cycleHue = 1;
 volatile unsigned int hues = 5;
 volatile unsigned int palc = 1;
 volatile unsigned int pals = 20;
-volatile unsigned int svv = 30;
+volatile unsigned int svv = 8; // snowfall speed, LEDs per second
+volatile unsigned int tail = 2; // snowfall tail, LEDs
 
 extern const TProgmemRGBGradientPalette_bytes
     gGradientPalettes[]; // These are for the fixed palettes in
@@ -62,7 +63,6 @@ volatile uint8_t cPattern = 0;
 volatile uint8_t gHue = 0;
 CRGB staticColor = CRGB::Red;
 CRGBPalette16 gCurrentPalette;
-volatile byte breathBrightness;
 
 WebServer server(80);
 
@@ -96,6 +96,8 @@ int hkBrightness() {
 #endif
 
 /* effects */
+
+bool initflag = true; // effect has just been selected
 
 void rainbow() {
   // FastLED's built-in rainbow generator
@@ -180,7 +182,6 @@ void fullBlack() {
   FastLED.show();
 }
 
-bool initflag = true;
 bool holdColor = false; // color picked in HomeKit: no automatic change
 void plua() {
 
@@ -375,11 +376,45 @@ void serendipitous_pal() {
 
 } // serendipitous_pal()
 
+// curtain: 6 strings of 50 LEDs, each hangs down, up, down, up
+#define COLUMNS (NUM_LEDS * 4 / 50)
+
+// drops with a tail fall from top to bottom in every column
 void snow() {
-  EVERY_N_MILLISECONDS_I(snowTimer, 30) {
-    snowTimer.setPeriod(FRAMES_PER_SECOND - svv); // slider value, ms per step
-    fadeToBlackBy(leds, NUM_LEDS, 8 * DENSITY / 1.5);
-    addGlitter(80);
+  static int32_t pos[COLUMNS]; // from the top, 1/256 LED, negative = waiting
+  static uint32_t last = 0;
+
+  if (initflag) {
+    initflag = false;
+    fill_solid(leds, NUM_LEDS, CRGB::Black);
+    for (int c = 0; c < COLUMNS; c++)
+      pos[c] = -(int32_t)random16(50 * 256);
+  }
+  uint32_t now = millis();
+  int dt = min(now - last, (uint32_t)50);
+  last = now;
+  int step = dt * 256 * (int)svv / 1000;
+
+  // down to 5% after "tail" LEDs
+  float fade = 256 * (1 - expf(-3.0f * step / 256 / (tail + 0.3f)));
+  fadeToBlackBy(leds, NUM_LEDS, constrain((int)fade, 1, 255));
+  for (int c = 0; c < COLUMNS; c++) {
+    int start = c * NUM_LEDS / COLUMNS;
+    int len = (c + 1) * NUM_LEDS / COLUMNS - start;
+    pos[c] += step * (80 + c * 7 % 41) / 100; // columns differ in speed
+    if (pos[c] < 0)
+      continue;
+    int y = pos[c] / 256;
+    if (y >= len) {
+      pos[c] = -(int32_t)random16(50 * 256);
+      continue;
+    }
+    bool up = c % 2; // wired from the bottom to the top
+    leds[up ? start + len - 1 - y : start + y] = CRGB::White;
+    if (y + 1 < len) { // next LED lights up smoothly
+      uint8_t part = pos[c] % 256;
+      leds[up ? start + len - 2 - y : start + y + 1] |= CRGB(part, part, part);
+    }
   }
 }
 
@@ -401,20 +436,11 @@ void meteorRain() {
     mp = 0;
 }
 
-boolean brightnessDirection;
+// slow pulse, a quarter up and down
 void brightnessRoutine() {
-  if (brightnessDirection) {
-    breathBrightness += 1;
-    if (breathBrightness > globalBrightness + 32 || breathBrightness > 254) {
-      brightnessDirection = false;
-    }
-  } else {
-    breathBrightness -= 1;
-    if (breathBrightness < (int)globalBrightness - 32 || breathBrightness < 1) {
-      brightnessDirection = true;
-    }
-  }
-  FastLED.setBrightness(breathBrightness);
+  int range = globalBrightness / 4;
+  FastLED.setBrightness(beatsin8(30, globalBrightness - range,
+                                 min((int)globalBrightness + range, 255)));
 }
 
 // List of patterns to cycle through.  Each is defined as a separate function
@@ -442,7 +468,7 @@ int effectsEnabled[] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
 const char *effectsName[] = {
     "Метеор", "Конфеті", "Повзучка",    "Веселка", "Спалахи", "Крапельки",
     "Пульс",  "Вогонь",  "Секунди",     "Кольори", "Свічки",  "Хвилі",
-    "Шум",    "Матриця", "Serendipity", "Сніг",    "Колір"};
+    "Шум",    "Матриця", "Serendipity", "Снігопад",    "Колір"};
 
 // SimplePatternList gPatterns = { rainbow };
 #undef ARRAY_SIZE
@@ -508,6 +534,7 @@ void storeSettings() {
   EEPROM.write(EEPROM_OFFSET + 19, palc);
   eeWriteInt(EEPROM_OFFSET + 20, pals);
   eeWriteInt(EEPROM_OFFSET + 24, svv);
+  EEPROM.write(EEPROM_OFFSET + 28, tail + 1); // 0 = never saved
   EEPROM.write(EEPROM_OFFSET + 60, staticColor.r);
   EEPROM.write(EEPROM_OFFSET + 61, staticColor.g);
   EEPROM.write(EEPROM_OFFSET + 62, staticColor.b);
@@ -533,6 +560,10 @@ void readSettings() {
   palc = EEPROM.read(EEPROM_OFFSET + 19);
   pals = eeReadInt(EEPROM_OFFSET + 20);
   svv = eeReadInt(EEPROM_OFFSET + 24);
+  if (svv < 1 || svv > 30) // saved by an older version
+    svv = 8;
+  byte t = EEPROM.read(EEPROM_OFFSET + 28);
+  tail = (t >= 1 && t <= 13) ? t - 1 : 2;
   staticColor.r = EEPROM.read(EEPROM_OFFSET + 60);
   staticColor.g = EEPROM.read(EEPROM_OFFSET + 61);
   staticColor.b = EEPROM.read(EEPROM_OFFSET + 62);
@@ -607,7 +638,8 @@ void handleRoot() {
   foot.replace("{palc}", (palc == 1) ? " checked " : "");
   foot.replace("{pals}", String(pals));
   foot.replace("{fps}", String(FRAMES_PER_SECOND));
-  foot.replace("{svv}", String(FRAMES_PER_SECOND - svv));
+  foot.replace("{svv}", String(svv));
+  foot.replace("{tail}", String(tail));
   char hexColor[8];
   snprintf(hexColor, sizeof(hexColor), "#%02X%02X%02X", staticColor.r,
            staticColor.g, staticColor.b);
@@ -642,7 +674,9 @@ void updateVars() {
   palc = server.arg("palc").toInt();
   pals = server.arg("pals").toInt();
 
-  svv = (FRAMES_PER_SECOND - server.arg("svv").toInt());
+  svv = constrain(server.arg("svv").toInt(), 1, 30);
+  if (server.hasArg("tail"))
+    tail = constrain(server.arg("tail").toInt(), 0, 12);
 
   if (server.hasArg("stclr")) {
     String hex = server.arg("stclr");
@@ -1272,9 +1306,12 @@ void loop() {
           gCurrentPalette = es_emerald_dragon_08_gp; // MATRIX
       }
 
-      if (brightnessBreath == 1 && !(cPattern == 0 || cPattern == 3)) {
-        EVERY_N_MILLISECONDS(15) { brightnessRoutine(); }
-      }
+      // not for meteor, rainbow and snowfall
+      if (brightnessBreath == 1 &&
+          !(cPattern == 0 || cPattern == 3 || cPattern == 15))
+        brightnessRoutine();
+      else
+        FastLED.setBrightness(globalBrightness);
 
       EVERY_N_SECONDS_I(timingObj, 5) {
         timingObj.setPeriod(globalDelay);

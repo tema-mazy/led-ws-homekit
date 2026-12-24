@@ -401,9 +401,16 @@
 
 							<li>
 								<div class="card">
-									<label for='svv'>Швидкість снігу: <span id="svvo">{svv}</span>с/мс</label>
-									<input type='range' min='0' max='1000' value='{svv}' class='slider' id='svv'
+									<label for='svv'>Швидкість снігу: <span id="svvo">{svv}</span> LED/с</label>
+									<input type='range' min='1' max='30' value='{svv}' class='slider' id='svv'
 										name='svv'>
+								</div>
+							</li>
+							<li>
+								<div class="card">
+									<label for='tail'>Довжина хвоста снігу: <span id="tailo">{tail}</span> LED</label>
+									<input type='range' min='0' max='12' value='{tail}' class='slider' id='tail'
+										name='tail'>
 								</div>
 							</li>
 
@@ -462,6 +469,8 @@
 	var svvo = document.getElementById('svvo');
 	svvo.innerHTML = ssslider.value;
 	ssslider.oninput = function () { svvo.innerHTML = this.value; };
+	var tailo = document.getElementById('tailo');
+	document.getElementById('tail').oninput = function () { tailo.innerHTML = this.value; };
 
 	var tabLinks = document.querySelectorAll("#main .nav-tabs li"),
 		tabContents = document.querySelectorAll("#main .tab-content > div");
