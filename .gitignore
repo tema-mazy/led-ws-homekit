@@ -1,5 +1,9 @@
+build/
+managed_components/
+sdkconfig
+sdkconfig.old
+main/config.h
 .DS_Store
-**/.DS_Store
+# local files of the old ESP8266 version
 platformio.ini
 upload-prod.sh-*
-

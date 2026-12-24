@@ -1,0 +1,7 @@
+#pragma once
+
+#define NUM_LEDS 300
+// #define LEDSTRIP // WS2812B, GRB. Without it: WS2811, RGB
+#define LED_DATA_PIN 2  // not a strapping pin on the C6
+#define HOMEKIT     // comment out to build without HomeKit
+#define OTAKEY "ChangeMeNow"
