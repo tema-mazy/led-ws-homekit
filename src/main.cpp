@@ -31,7 +31,9 @@
 
 #endif
 
+#define EEPROM_SIZE 4096
 #define EEPROM_OFFSET 2048
+#define EEPROM_MARKER 27 // settings are initialized
 #define LOG_D(fmt, ...) printf_P(PSTR(fmt "\n"), ##__VA_ARGS__);
 
 FASTLED_USING_NAMESPACE
@@ -81,7 +83,6 @@ String ssid{"Mazy-IoT-Lights-"};
 
 Ticker ttread;
 Ticker blinker;
-Ticker timerWifiReconnect;
 
 WiFiEventHandler wifiConnectHandler;
 WiFiEventHandler wifiDisconnectHandler;
@@ -94,6 +95,11 @@ extern "C" homekit_characteristic_t cha_on;
 extern "C" homekit_characteristic_t cha_name;
 extern "C" homekit_characteristic_t cha_bright;
 extern "C" homekit_characteristic_t cha_effect_on;
+
+// globalBrightness (1..255) as HomeKit percent
+int hkBrightness() {
+  return constrain(((int)globalBrightness * 100 + 127) / 255, 0, 100);
+}
 #endif
 
 /* effects */
@@ -178,6 +184,8 @@ void staticColorEffect() { fill_solid(leds, NUM_LEDS, staticColor); }
 
 void fullBlack() {
   fill_solid(leds, NUM_LEDS, CRGB::Black);
+  // sent twice: nothing is sent while off, so a bad frame would stay visible
+  FastLED.show();
   FastLED.show();
 }
 
@@ -376,8 +384,11 @@ void serendipitous_pal() {
 } // serendipitous_pal()
 
 void snow() {
-  fadeToBlackBy(leds, NUM_LEDS, 8 * DENSITY / 1.5);
-  addGlitter(80);
+  EVERY_N_MILLISECONDS_I(snowTimer, 30) {
+    snowTimer.setPeriod(FRAMES_PER_SECOND - svv); // slider value, ms per step
+    fadeToBlackBy(leds, NUM_LEDS, 8 * DENSITY / 1.5);
+    addGlitter(80);
+  }
 }
 
 byte meteorSize = 5;
@@ -407,7 +418,7 @@ void brightnessRoutine() {
     }
   } else {
     breathBrightness -= 1;
-    if (breathBrightness < globalBrightness - 32 || breathBrightness < 1) {
+    if (breathBrightness < (int)globalBrightness - 32 || breathBrightness < 1) {
       brightnessDirection = true;
     }
   }
@@ -481,7 +492,6 @@ void eeWriteInt(int pos, int val) {
   EEPROM.write(pos + 1, *(p + 1));
   EEPROM.write(pos + 2, *(p + 2));
   EEPROM.write(pos + 3, *(p + 3));
-  EEPROM.commit();
 }
 
 int eeReadInt(int pos) {
@@ -495,6 +505,9 @@ int eeReadInt(int pos) {
 }
 
 void storeSettings() {
+  // HomeKit writes pairings to this flash sector directly: re-read it, or
+  // commit() overwrites them with a stale copy
+  EEPROM.begin(EEPROM_SIZE);
   eeWriteInt(EEPROM_OFFSET + 0, state);
   eeWriteInt(EEPROM_OFFSET + 4, globalDelay);
   eeWriteInt(EEPROM_OFFSET + 8, globalBrightness);
@@ -515,10 +528,11 @@ void storeSettings() {
     Serial.print(":");
     Serial.println(e);
   }
+  EEPROM.write(EEPROM_OFFSET + 98, EEPROM_MARKER);
   EEPROM.commit();
 #ifdef HOMEKIT
 
-  cha_bright.value.int_value = map(globalBrightness, 1, 200, 0, 100);
+  cha_bright.value.int_value = hkBrightness();
   homekit_characteristic_notify(&cha_bright, cha_bright.value);
   cha_on.value.bool_value = state == 1;
   homekit_characteristic_notify(&cha_on, cha_on.value);
@@ -551,7 +565,7 @@ void readSettings() {
   FastLED.setBrightness(globalBrightness);
 
 #ifdef HOMEKIT
-  cha_bright.value.int_value = map(globalBrightness, 1, 200, 0, 100);
+  cha_bright.value.int_value = hkBrightness();
   homekit_characteristic_notify(&cha_bright, cha_bright.value);
   cha_on.value.bool_value = state == 1;
   homekit_characteristic_notify(&cha_on, cha_on.value);
@@ -637,7 +651,7 @@ void updateVars() {
   globalBrightness = server.arg("brt").toInt();
   FastLED.setBrightness(globalBrightness);
 #ifdef HOMEKIT
-  cha_bright.value.int_value = map(globalBrightness, 1, 200, 0, 100);
+  cha_bright.value.int_value = hkBrightness();
   homekit_characteristic_notify(&cha_bright, cha_bright.value);
 #endif
   globalDelay = server.arg("del").toInt();
@@ -688,7 +702,7 @@ void changeState(int s) {
 #ifdef HOMEKIT
   cha_on.value.bool_value = state == 1;
 
-  cha_bright.value.int_value = map(globalBrightness, 1, 200, 0, 100);
+  cha_bright.value.int_value = hkBrightness();
   homekit_characteristic_notify(&cha_bright, cha_bright.value);
   homekit_characteristic_notify(&cha_on, cha_on.value);
 #endif
@@ -714,7 +728,7 @@ void set_bright(const homekit_value_t v) {
   Serial.println("set_bright");
   int bright = v.int_value;
   cha_bright.value.int_value = bright; // sync the value
-  globalBrightness = map(bright, 0, 100, 1, 200);
+  globalBrightness = max(1, bright * 255 / 100);
   FastLED.setBrightness(globalBrightness);
   if (bright > 0) {
     changeState(1);
@@ -750,6 +764,7 @@ void resetSettings() {
   server.client().stop(); // Stop is needed because we sent no content length
 #ifdef HOMEKIT
   homekit_storage_reset();
+  EEPROM.begin(EEPROM_SIZE); // re-read, the sector was erased
 #endif
   wifiManager.resetSettings();
   EEPROM.write(EEPROM_OFFSET + 98, 0);
@@ -811,12 +826,6 @@ void ledOff() {
   digitalWrite(LED_MCU_GPIO, HIGH);
 }
 
-void connectToWifi() {
-  Serial.println(F("# Connecting to Wi-Fi..."));
-  blinker.attach(1.0, blink);
-  WiFi.begin();
-}
-
 void onWifiConnect(const WiFiEventStationModeGotIP &event) {
   Serial.print(F("# Connected! IP address: "));
   Serial.println(WiFi.localIP());
@@ -825,7 +834,8 @@ void onWifiConnect(const WiFiEventStationModeGotIP &event) {
 
 void onWifiDisconnect(const WiFiEventStationModeDisconnected &event) {
   Serial.println(F("# Disconnected from Wi-Fi."));
-  timerWifiReconnect.once(5, connectToWifi);
+  // SDK auto-reconnect does the retrying
+  blinker.attach(1.0, blink);
 }
 
 // gets called when WiFiManager enters configuration mode
@@ -899,15 +909,14 @@ void setup() {
 
   Serial.println(F("# EEPROM "));
   // EEPROM
-  EEPROM.begin(4096);
+  EEPROM.begin(EEPROM_SIZE);
   delay(250);
-  if (EEPROM.read(EEPROM_OFFSET + 98) != 27) { // first run
+  if (EEPROM.read(EEPROM_OFFSET + 98) != EEPROM_MARKER) { // first run
     Serial.println(F("# first run detected "));
-    EEPROM.write(EEPROM_OFFSET + 98, 27);
-    storeSettings();
 #ifdef HOMEKIT
-    homekit_storage_reset();
+    homekit_storage_reset(); // erases the whole sector, so do it first
 #endif
+    storeSettings();
     wifiManager.resetSettings();
   } else {
     readSettings();
@@ -934,19 +943,23 @@ void setup() {
 
   blinker.attach(0.6, blink);
 
-  if (wifiManager.autoConnect(ssid.c_str())) {
-    wifiConnectHandler = WiFi.onStationModeGotIP(onWifiConnect);
-    wifiDisconnectHandler = WiFi.onStationModeDisconnected(onWifiDisconnect);
+  bool wifiOk = wifiManager.autoConnect(ssid.c_str());
+  wifiConnectHandler = WiFi.onStationModeGotIP(onWifiConnect);
+  wifiDisconnectHandler = WiFi.onStationModeDisconnected(onWifiDisconnect);
 
-  } else {
+  if (!wifiOk) {
     Serial.println(F("# WiFi AP start..."));
-    WiFi.mode(WIFI_AP);
+    // keep retrying the saved network (if any) while the AP is up
+    bool hasSavedWifi = WiFi.SSID().length() > 0;
+    WiFi.mode(hasSavedWifi ? WIFI_AP_STA : WIFI_AP);
     WiFi.softAPConfig(IPAddress(10, 0, 0, 10), IPAddress(10, 0, 0, 10),
                       IPAddress(255, 255, 255, 0)); // subnet FF
     WiFi.softAP(ssid.c_str());
     Serial.print("AP IP address: ");
     Serial.println(WiFi.softAPIP());
     ledOff();
+    if (hasSavedWifi)
+      WiFi.begin();
   }
   if (WiFi.isConnected()) {
     Serial.print(F("# Connected! IP address: "));
@@ -1007,13 +1020,18 @@ void setup() {
   cha_bright.setter = set_bright;
   cha_effect_on.setter = cha_effect_on_setter;
   arduino_homekit_setup(&accessory_config);
+  // HomeKit may have formatted the sector, settings included
+  EEPROM.begin(EEPROM_SIZE);
+  if (EEPROM.read(EEPROM_OFFSET + 98) != EEPROM_MARKER)
+    storeSettings();
 
-  cha_bright.value.int_value = map(globalBrightness, 1, 200, 0, 100);
+  cha_bright.value.int_value = hkBrightness();
   homekit_characteristic_notify(&cha_bright, cha_bright.value);
   cha_on.value.bool_value = state == 1;
   homekit_characteristic_notify(&cha_on, cha_on.value);
 #endif
   initLeds(CRGB::Green);
+  fullBlack(); // loop() sends nothing while off
 
   Serial.println(F(" done "));
 }
@@ -1024,6 +1042,10 @@ void loop() {
   arduino_homekit_loop();
 #endif
   server.handleClient();
+
+  // router is back: drop the fallback AP
+  if (WiFi.getMode() == WIFI_AP_STA && WiFi.isConnected())
+    WiFi.mode(WIFI_STA);
 
   handleButtonActions();
 
@@ -1050,7 +1072,7 @@ void loop() {
       } else {
         if (cPattern == 7)
           gCurrentPalette = fire_gp; // fire_gp
-        if (cPattern == 12)
+        if (cPattern == 13)
           gCurrentPalette = es_emerald_dragon_08_gp; // MATRIX
       }
 
@@ -1064,8 +1086,6 @@ void loop() {
       } // change patterns periodically
       FastLED.show();
     }
-  } else {
-    fullBlack();
   }
 #ifdef HOMEKIT
   EVERY_N_MILLISECONDS(15 * 1000) {
