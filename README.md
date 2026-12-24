@@ -10,7 +10,7 @@ The old ESP8266 code is kept under the git tag `esp8266-final-legacy`.
 ## Hardware
 
 - ESP32-C6 board, 4 MB flash, RGB LED on GPIO8, BOOT button on GPIO9
-- Strip data on GPIO2, common ground with the strip power supply
+- Strip data on GPIO14, common ground with the strip power supply
 
 ## Configure
 
@@ -21,6 +21,7 @@ The old ESP8266 code is kept under the git tag `esp8266-final-legacy`.
 | `NUM_LEDS` | number of LEDs |
 | `LEDSTRIP` | defined: WS2812B, GRB. Commented out: WS2811, RGB |
 | `LED_DATA_PIN` | strip data pin |
+| `MAX_MILLIAMPS` | current limit of the strip at 5 V, dims it when needed |
 | `HOMEKIT` | comment out to build without HomeKit |
 | `OTAKEY` | password for updates over WiFi, change it |
 

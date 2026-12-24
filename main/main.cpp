@@ -84,6 +84,10 @@ volatile bool hkPending = false; // request waiting for loop()
 volatile bool hkBusy = false;    // loop() is applying one
 volatile bool hkOn = false;
 volatile int hkBright = -1; // percent, -1 = not changed
+volatile bool hkNewColor = false;
+volatile float hkHue = 0; // degrees
+volatile float hkSat = 0; // percent
+CRGB hkColor;             // color HomeKit knows about
 
 // globalBrightness (1..255) as HomeKit percent
 int hkBrightness() {
@@ -177,6 +181,7 @@ void fullBlack() {
 }
 
 bool initflag = true;
+bool holdColor = false; // color picked in HomeKit: no automatic change
 void plua() {
 
   if (initflag) {
@@ -453,6 +458,7 @@ bool checkOne() {
 
 void nextPattern() {
   initflag = true;
+  holdColor = false;
 
   int cnt = 0;
   int next = (cPattern + 1) % ARRAY_SIZE(gPatterns);
@@ -753,13 +759,51 @@ String pairingQr() {
   return svg;
 }
 
+// hue in degrees, saturation in percent
+void colorToHk(CRGB c, float &hue, float &sat) {
+  int hi = max(c.r, max(c.g, c.b));
+  int d = hi - min(c.r, min(c.g, c.b));
+  hue = 0;
+  sat = hi ? 100.0f * d / hi : 0;
+  if (d == 0)
+    return;
+  if (hi == c.r)
+    hue = 60.0f * (c.g - c.b) / d;
+  else if (hi == c.g)
+    hue = 60.0f * (c.b - c.r) / d + 120;
+  else
+    hue = 60.0f * (c.r - c.g) / d + 240;
+  if (hue < 0)
+    hue += 360;
+}
+
 struct HkLight : Service::LightBulb {
   SpanCharacteristic *on = new Characteristic::On(state == 1);
   SpanCharacteristic *bright = new Characteristic::Brightness(hkBrightness());
+  SpanCharacteristic *hue, *sat;
+
+  HkLight() {
+    float h, s;
+    hkColor = staticColor;
+    colorToHk(hkColor, h, s);
+    hue = new Characteristic::Hue(h);
+    sat = new Characteristic::Saturation(s);
+  }
+  void reportColor() {
+    float h, s;
+    colorToHk(hkColor, h, s);
+    hue->setVal(h);
+    sat->setVal(s);
+  }
 
   boolean update() override {
     hkOn = on->getNewVal();
     hkBright = bright->updated() ? bright->getNewVal() : -1;
+    if (hue->updated() || sat->updated()) {
+      hkHue = hue->getNewVal<float>();
+      hkSat = sat->getNewVal<float>();
+      hkNewColor = true;
+    }
     hkPending = true;
     hkAction = true;
     return true;
@@ -772,6 +816,10 @@ struct HkLight : Service::LightBulb {
       on->setVal(state == 1);
     if (bright->getVal() != hkBrightness())
       bright->setVal(hkBrightness());
+    if (hkColor != staticColor) {
+      hkColor = staticColor;
+      reportColor();
+    }
   }
 };
 
@@ -823,6 +871,15 @@ void handleHomekit() {
   if (bright > 0) {
     globalBrightness = max(1, bright * 255 / 100);
     FastLED.setBrightness(globalBrightness);
+  }
+  if (hkNewColor) {
+    hkNewColor = false;
+    float r, g, b;
+    LedPin::HSVtoRGB(hkHue, hkSat / 100, 1, &r, &g, &b);
+    staticColor = CRGB(lroundf(r * 255), lroundf(g * 255), lroundf(b * 255));
+    hkColor = staticColor;
+    cPattern = ARRAY_SIZE(gPatterns) - 1; // static color effect
+    holdColor = true;
   }
   changeState(hkOn && bright != 0 ? 1 : 0);
   hkBusy = false;
@@ -1073,6 +1130,7 @@ void setup() {
   pinMode(LED_DATA_PIN, OUTPUT);
   FastLED.addLeds<LED_TYPE, LED_DATA_PIN, COLOR_ORDER>(leds, NUM_LEDS)
       .setCorrection(TypicalLEDStrip);
+  FastLED.setMaxPowerInVoltsAndMilliamps(5, MAX_MILLIAMPS);
 
   // set master brightness control
   FastLED.setBrightness(globalBrightness);
@@ -1220,7 +1278,8 @@ void loop() {
 
       EVERY_N_SECONDS_I(timingObj, 5) {
         timingObj.setPeriod(globalDelay);
-        nextPattern();
+        if (!holdColor)
+          nextPattern();
       } // change patterns periodically
       FastLED.show();
     }
